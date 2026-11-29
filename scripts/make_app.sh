@@ -7,7 +7,7 @@ APP_NAME="TabNest"
 DISPLAY_NAME="TabNest — Menu Bar Browser"
 BUNDLE_ID="com.menubar.browser"
 CONFIG="${1:-release}"
-VERSION="${TABNEST_VERSION:-1.0.7}"
+VERSION="${TABNEST_VERSION:-1.0.8}"
 BUILD_NUMBER="${TABNEST_BUILD_NUMBER:-1}"
 APP_DIR="dist/${APP_NAME}.app"
 ICON_SOURCE="Resources/AppIcon.png"
@@ -112,8 +112,7 @@ cat > "${APP_DIR}/Contents/PkgInfo" <<PKG
 APPL????
 PKG
 
-echo "==> Ad-hoc 签名"
-codesign --force --sign - "${APP_DIR}"
+bash "$(dirname "$0")/sign_app.sh" "${APP_DIR}" "${BUNDLE_ID}"
 
 echo ""
 echo "✅ 完成: ${APP_DIR}"

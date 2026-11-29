@@ -9,6 +9,8 @@ final class WindowManager {
     private(set) var selectedPinID: UUID?
     private let pinStore: PinStore
     private let formWindow: FormWindowController
+    private let fileDialogs: FileDialogCoordinator
+    private let screenFrames: @MainActor () -> [NSRect]
     weak var statusItemManager: StatusItemManager?
     private var notificationInbox = WebNotificationInbox()
 
@@ -36,9 +38,13 @@ final class WindowManager {
         statusItemManager?.showNotification(notice)
     }
 
-    init(pinStore: PinStore, formWindow: FormWindowController) {
+    init(pinStore: PinStore, formWindow: FormWindowController,
+         fileDialogs: FileDialogCoordinator? = nil,
+         screenFrames: @escaping @MainActor () -> [NSRect] = { NSScreen.screens.map(\.frame) }) {
         self.pinStore = pinStore
         self.formWindow = formWindow
+        self.fileDialogs = fileDialogs ?? .shared
+        self.screenFrames = screenFrames
 
         HotkeyManager.shared.onHotkey = { [weak self] pinID in
             guard let self else { return }
@@ -48,17 +54,43 @@ final class WindowManager {
             self.show(pinID: pinID)
         }
 
-        // 点击任一打开面板之外的区域 → 收起所有面板
+        // 只收起被点击屏幕上的浮窗；系统保存框与本应用图标的点击另行处理。
         monitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if AppDelegate.sharedSettings.settings.hideOnOutsideClick {
-                    self.hideAll(except: nil)
-                }
+            MainActor.assumeIsolated {
+                // Check at receipt as well as delivery: a save/close click may end
+                // the dialog before a queued outside-click handler runs.
+                guard let self, !self.fileDialogs.isPresenting else { return }
+                // Capture now: the pointer may move to another display before delivery.
+                let location = NSEvent.mouseLocation
+                guard self.statusItemManager?.containsStatusItem(at: location) != true else { return }
+                DispatchQueue.main.async { [weak self] in self?.handleOutsideClick(at: location) }
             }
         }
+    }
+
+    func handleOutsideClick(at location: NSPoint) {
+        guard !fileDialogs.isPresenting,
+              AppDelegate.sharedSettings.settings.hideOnOutsideClick,
+              statusItemManager?.containsStatusItem(at: location) != true else { return }
+        let screens = screenFrames()
+        for controller in controllers.values where controller.wantsVisible && controller.isVisible {
+            if PanelDismissalPolicy.shouldHide(panelFrame: controller.panel.frame,
+                                               click: location, screens: screens) {
+                controller.hide()
+            }
+        }
+    }
+
+    /// A visible page toggles on the same display and moves to an explicitly
+    /// clicked other display. With no visible page, the collapsed icon opens its menu.
+    @discardableResult
+    func toggleVisibleSelectedPanel(at anchor: StatusItemAnchor? = nil) -> Bool {
+        guard let selectedPinID, let controller = controllers[selectedPinID],
+              controller.wantsVisible else { return false }
+        toggle(pinID: selectedPinID, at: anchor)
+        return true
     }
 
     func controller(for pinID: UUID) -> PinWindowController? {
@@ -78,28 +110,30 @@ final class WindowManager {
         return WebNotificationPolicy.origin(for: pinStore.pin(with: pinID)?.url)
     }
 
-    func toggle(pinID: UUID) {
+    func toggle(pinID: UUID, at anchor: StatusItemAnchor? = nil) {
         guard let controller = controller(for: pinID) else { return }
         selectedPinID = pinID
         mbbTrace("切换站点面板 \(pinID)")
+        hideAll(except: pinID)
         if controller.wantsVisible {
-            controller.hide()
+            if let anchor, !controller.isPresented(on: anchor) {
+                markNotificationsRead(pinID)
+                controller.show(at: anchor)
+            } else {
+                controller.hide()
+            }
         } else {
             markNotificationsRead(pinID)
-            if AppDelegate.sharedSettings.settings.statusIconMode == .collapsed {
-                hideAll(except: pinID)
-            }
-            controller.show()
+            controller.show(at: anchor)
         }
     }
 
     func show(pinID: UUID) {
+        guard let controller = controller(for: pinID) else { return }
         markNotificationsRead(pinID)
         selectedPinID = pinID
-        if AppDelegate.sharedSettings.settings.statusIconMode == .collapsed {
-            hideAll(except: pinID)
-        }
-        controller(for: pinID)?.show()
+        hideAll(except: pinID)
+        controller.show()
     }
 
     func hideAll(except pinID: UUID?) {

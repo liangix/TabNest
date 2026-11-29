@@ -17,6 +17,11 @@ enum AppLanguage: String, CaseIterable {
 }
 
 enum L10nKey: String, CaseIterable {
+    case downloadSave = "download.save"
+    case downloadInProgress = "download.inProgress"
+    case downloadFailed = "download.failed"
+    case downloadBrowserHint = "download.browserHint"
+
     case loading = "state.loading"
 
     case uaSystem = "ua.system"

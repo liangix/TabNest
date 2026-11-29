@@ -486,9 +486,29 @@ extension WebTabController: WKNavigationDelegate {
                   let url = policy.request.url, BrowserWebView.isBrowserURL(url) {
             (webView as? BrowserWebView)?.openExternalURL(url)
             decisionHandler(.cancel)
+        } else if policy.shouldPerformDownload {
+            decisionHandler(.download)
         } else {
             decisionHandler(.allow)
         }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(BrowserDownloadManager.shouldDownload(
+            canShowMIMEType: response.canShowMIMEType, response: response.response) ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction,
+                 didBecome download: WKDownload) {
+        BrowserDownloadManager.shared.track(download, sourceURL: webView.url ?? notificationPin.url,
+                                            sourceWindow: webView.window)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse,
+                 didBecome download: WKDownload) {
+        BrowserDownloadManager.shared.track(download, sourceURL: webView.url ?? notificationPin.url,
+                                            sourceWindow: webView.window)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -538,6 +558,9 @@ extension WebTabController: WKNavigationDelegate {
         guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else {
             return
         }
+        // Converting a navigation to a download reports this legacy WebKit policy
+        // cancellation on some macOS versions. It is not a failed page load.
+        if nsError.domain == "WebKitErrorDomain", nsError.code == 102 { return }
         mbbTrace("网页加载失败：\(nsError.domain)(\(nsError.code)) \(nsError.localizedDescription)")
         loadErrorMessage = nsError.localizedDescription
     }
@@ -579,7 +602,7 @@ extension WebTabController: WKUIDelegate {
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
             if Self.isAllowedWebURL(url) {
-                webView.load(URLRequest(url: url))
+                webView.load(navigationAction.request)
             } else {
                 mbbTrace("已阻止新窗口唤起外部 App：\(url.scheme ?? "unknown")")
             }

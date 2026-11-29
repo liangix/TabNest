@@ -5,14 +5,47 @@ import SwiftUI
 struct StatusItemAnchor {
     let frame: NSRect
     let visibleFrame: NSRect
+    let screenID: CGDirectDisplayID?
+
+    init(frame: NSRect, visibleFrame: NSRect, screenID: CGDirectDisplayID? = nil) {
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        self.screenID = screenID
+    }
 
     @MainActor
     static func resolve(_ item: NSStatusItem) -> StatusItemAnchor? {
         guard let window = item.button?.window, let screen = window.screen,
               window.frame.width > 0, window.frame.height > 0,
               window.frame.intersects(screen.frame) else { return nil }
-        return StatusItemAnchor(frame: window.frame, visibleFrame: screen.visibleFrame)
+        let screenID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        return StatusItemAnchor(frame: window.frame, visibleFrame: screen.visibleFrame, screenID: screenID)
     }
+
+    @MainActor
+    static func resolve(_ item: NSStatusItem, at location: NSPoint) -> StatusItemAnchor? {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(location) }) else { return nil }
+        let screenID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        return clickedAnchor(liveAnchor: resolve(item), location: location, screenFrame: screen.frame,
+                             visibleFrame: screen.visibleFrame, screenID: screenID)
+    }
+
+    /// A replicated menu-bar icon's window can still report the previous display
+    /// during the click. Use the actual click display rather than that stale frame.
+    static func clickedAnchor(liveAnchor: StatusItemAnchor?, location: NSPoint,
+                              screenFrame: NSRect, visibleFrame: NSRect,
+                              screenID: CGDirectDisplayID? = nil) -> StatusItemAnchor {
+        if let liveAnchor,
+           screenFrame.contains(NSPoint(x: liveAnchor.frame.midX, y: liveAnchor.frame.midY)) {
+            return liveAnchor
+        }
+        let width = max(liveAnchor?.frame.width ?? 28, 1)
+        let height = max(liveAnchor?.frame.height ?? 24, 1)
+        return StatusItemAnchor(frame: NSRect(x: location.x - width / 2,
+                                              y: screenFrame.maxY - height, width: width, height: height),
+                                visibleFrame: visibleFrame, screenID: screenID)
+    }
+
 }
 
 /// 单个固定站点的完整窗口单元：菜单栏图标 ⇄ 带箭头的浮动面板 ⇄ 常驻 WebView。
@@ -39,6 +72,7 @@ final class PinWindowController: NSObject {
     private var isClosed = false
     private let anchorProvider: @MainActor (NSStatusItem) -> StatusItemAnchor?
     private var anchorRetry: DispatchWorkItem?
+    private var presentationAnchor: StatusItemAnchor?
     private var presentationRevision = 0
     private(set) var wantsVisible = false
 
@@ -153,7 +187,8 @@ final class PinWindowController: NSObject {
         panel.onResetZoom = { [weak self] in self?.resetZoom() }
 
         let center = NotificationCenter.default
-        // Follow the icon after initial layout, menu-bar reordering and display changes.
+        // Wait for initial icon layout, but retain the opening anchor while displayed.
+        // macOS may move the status-item window to another display as focus changes.
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
                      NSWindow.didChangeScreenNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -166,7 +201,7 @@ final class PinWindowController: NSObject {
         }
         observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                             object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshAnchor() }
+            MainActor.assumeIsolated { self?.screenParametersChanged() }
         })
         observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.alignArrow() }
@@ -204,8 +239,24 @@ final class PinWindowController: NSObject {
         }
     }
 
-    func show() {
+    func isPresented(on anchor: StatusItemAnchor) -> Bool {
+        guard let presentationAnchor else { return false }
+        if let currentID = presentationAnchor.screenID, let targetID = anchor.screenID {
+            return currentID == targetID
+        }
+        return presentationAnchor.visibleFrame == anchor.visibleFrame
+    }
+
+    func show(at anchor: StatusItemAnchor? = nil) {
         guard !isClosed else { return }
+        if let anchor {
+            presentationAnchor = anchor
+            // Explicit cross-screen activation moves the same window/WebView;
+            // passive menu-bar changes never reach this path.
+            panel.orderOut(nil)
+        } else if !wantsVisible {
+            presentationAnchor = nil
+        }
         presentationRevision += 1
         wantsVisible = true
         refreshAnchor()
@@ -215,7 +266,13 @@ final class PinWindowController: NSObject {
         guard wantsVisible, !isClosed else { return }
         anchorRetry?.cancel()
         anchorRetry = nil
-        // 始终停靠到所属图标正下方（跟随图标所在屏幕），仅保留记忆中的尺寸
+        // Once presented, neither icon relocation/rebinding nor a repeated show
+        // should move the page or steal focus from work on another display.
+        if presentationAnchor != nil, panel.isVisible {
+            statusItem?.button?.highlight(true)
+            alignArrow()
+            return
+        }
         guard placeUnderStatusItem(resetSize: false) else {
             // Never expose the initial (0, 0) frame or an obsolete icon's position.
             panel.orderOut(nil)
@@ -249,6 +306,7 @@ final class PinWindowController: NSObject {
 
     func hide() {
         wantsVisible = false
+        presentationAnchor = nil
         presentationRevision += 1
         let revision = presentationRevision
         anchorRetry?.cancel()
@@ -279,7 +337,7 @@ final class PinWindowController: NSObject {
 
     /// 面板显示/移动后，重算箭头顶点对齐所属图标的中心。
     private func alignArrow() {
-        guard let item = statusItem, let iconFrame = anchorProvider(item)?.frame else {
+        guard let iconFrame = presentationAnchor?.frame else {
             glassRoot.arrowX = 0
             return
         }
@@ -306,11 +364,18 @@ final class PinWindowController: NSObject {
         isAnchoringResize = false
     }
 
-    /// 停靠到所属图标正下方：跟随图标所在屏幕，
-    /// 顶部上探进菜单栏（tuck），使箭头尖端尽可能贴近图标。
+    /// Pin this presentation to the icon's opening screen/position, including
+    /// subsequent resizes. Only a new presentation resolves the live icon again.
     @discardableResult
     private func placeUnderStatusItem(resetSize: Bool) -> Bool {
-        guard let item = statusItem, let anchor = anchorProvider(item) else { return false }
+        let anchor: StatusItemAnchor
+        if let presentationAnchor {
+            anchor = presentationAnchor
+        } else {
+            guard let item = statusItem, let resolved = anchorProvider(item) else { return false }
+            presentationAnchor = resolved
+            anchor = resolved
+        }
         let iconFrame = anchor.frame
         var size = resetSize ? NSSize(width: 560, height: 680 + Self.topInset) : panel.frame.size
         size.width = max(size.width, panel.minSize.width)
@@ -323,10 +388,34 @@ final class PinWindowController: NSObject {
         return true
     }
 
+    private func screenParametersChanged() {
+        guard wantsVisible, let anchor = presentationAnchor else {
+            refreshAnchor()
+            return
+        }
+        guard let screenID = anchor.screenID else { return }
+        guard let screen = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screenID
+        }) else {
+            // A disconnected display cannot host the page. Let the next explicit
+            // opening choose an available display rather than silently migrating it.
+            hide()
+            return
+        }
+        guard screen.visibleFrame != anchor.visibleFrame else { return }
+        let dx = screen.visibleFrame.minX - anchor.visibleFrame.minX
+        let dy = screen.visibleFrame.minY - anchor.visibleFrame.minY
+        presentationAnchor = StatusItemAnchor(frame: anchor.frame.offsetBy(dx: dx, dy: dy),
+                                               visibleFrame: screen.visibleFrame, screenID: screenID)
+        placeUnderStatusItem(resetSize: false)
+        alignArrow()
+    }
+
     func closeForRemoval() {
         guard !isClosed else { return }
         isClosed = true
         wantsVisible = false
+        presentationAnchor = nil
         presentationRevision += 1
         anchorRetry?.cancel()
         anchorRetry = nil

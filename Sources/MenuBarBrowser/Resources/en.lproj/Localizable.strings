@@ -117,3 +117,11 @@
 "notification.permission.message" = "%@\n%@\n\nWhile this Tab is open, notifications may show a reminder below its menu bar icon and an unread dot. You can disable them in the site's menu.";
 "notification.unread" = "Unread notification";
 "notification.open" = "Open the corresponding Tab";
+
+"download.save" = "Save Download";
+
+"download.inProgress" = "Downloading";
+
+"download.failed" = "Download Failed";
+
+"download.browserHint" = "You can try downloading in your default browser. You may need to sign in again. For page-generated files, repeat the export on the source page.";

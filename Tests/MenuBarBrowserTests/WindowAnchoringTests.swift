@@ -4,7 +4,7 @@ import XCTest
 
 final class WindowAnchoringTests: XCTestCase {
     @MainActor
-    func testFirstShowWaitsForAnchorThenTracksRebindingAndResize() async throws {
+    func testFirstShowWaitsForAnchorThenKeepsOpeningPositionAcrossRebindingAndResize() async throws {
         try requireDesktop()
         let item = NSStatusBar.system.statusItem(withLength: 28)
         let collapsed = NSStatusBar.system.statusItem(withLength: 28)
@@ -38,17 +38,25 @@ final class WindowAnchoringTests: XCTestCase {
         controller.panel.setContentSize(NSSize(width: 640, height: 500))
         assertAnchored(controller, to: try XCTUnwrap(anchor))
 
-        // Switching expanded/collapsed icons can also create an unlaid-out status item.
+        let openingAnchor = try XCTUnwrap(anchor)
+        let openingFrame = controller.panel.frame
+        // Rebinding may happen during an unrelated PinStore update, including a
+        // transient zero-height status item. It must not hide/migrate an open page.
         anchor = nil
         controller.updateStatusItem(collapsed)
-        XCTAssertFalse(controller.isVisible)
+        XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(controller.wantsVisible)
+        XCTAssertEqual(controller.panel.frame, openingFrame)
         anchor = StatusItemAnchor(frame: NSRect(x: screen.minX + 30, y: screen.maxY, width: 28, height: 24),
                                   visibleFrame: screen)
-        for _ in 0..<40 {
-            if controller.isVisible { break }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
+        controller.updateStatusItem(collapsed)
+        XCTAssertEqual(controller.panel.frame, openingFrame)
+        controller.panel.setContentSize(NSSize(width: 600, height: 450))
+        assertAnchored(controller, to: openingAnchor)
+
+        // A new presentation deliberately resolves the current status item again.
+        controller.hide()
+        controller.show()
         XCTAssertTrue(currentItem === collapsed)
         XCTAssertTrue(controller.isVisible)
         assertAnchored(controller, to: try XCTUnwrap(anchor))
@@ -94,6 +102,48 @@ final class WindowAnchoringTests: XCTestCase {
     }
 
     @MainActor
+    func testMenuBarRelocationToAnotherDisplayDoesNotMoveOpenPanel() async throws {
+        try requireDesktop()
+        let item = NSStatusBar.system.statusItem(withLength: 28)
+        item.button?.title = "Anchor"
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        let original = StatusItemAnchor(frame: NSRect(x: screen.midX, y: screen.maxY, width: 28, height: 24),
+                                        visibleFrame: screen)
+        var liveAnchor: StatusItemAnchor? = original
+        let controller = PinWindowController(pin: Pin(name: "Stationary", urlString: "about:blank"),
+                                             statusItem: item) { _ in liveAnchor }
+        defer {
+            controller.closeForRemoval()
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        controller.show()
+        let originalFrame = controller.panel.frame
+        for _ in 0..<40 {
+            if item.button?.window != nil { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let iconWindow = try XCTUnwrap(item.button?.window)
+        liveAnchor = StatusItemAnchor(frame: original.frame.offsetBy(dx: screen.width + 100, dy: 0),
+                                     visibleFrame: screen.offsetBy(dx: screen.width + 100, dy: 0))
+        for notification in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
+                             NSWindow.didChangeScreenNotification] {
+            NotificationCenter.default.post(name: notification, object: iconWindow)
+            XCTAssertEqual(controller.panel.frame, originalFrame)
+            XCTAssertTrue(controller.isVisible)
+        }
+        // Repeated show/shortcut and PinStore rebinding cannot relocate it either.
+        controller.show()
+        controller.updateStatusItem(item)
+        XCTAssertEqual(controller.panel.frame, originalFrame)
+        controller.panel.setContentSize(NSSize(width: 620, height: 500))
+        assertAnchored(controller, to: original)
+        liveAnchor = nil
+        NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: iconWindow)
+        XCTAssertTrue(controller.isVisible)
+        assertAnchored(controller, to: original)
+    }
+
+    @MainActor
     private func assertAnchored(_ controller: PinWindowController, to anchor: StatusItemAnchor,
                                 file: StaticString = #filePath, line: UInt = #line) {
         let expected = PopoverGeometry.anchoredFrame(size: controller.panel.frame.size,
@@ -103,7 +153,8 @@ final class WindowAnchoringTests: XCTestCase {
     }
 
     private func requireDesktop() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["TABNEST_NOTIFICATION_INTEGRATION"] == "1",
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TABNEST_NOTIFICATION_INTEGRATION"] == "1"
+                          || ProcessInfo.processInfo.environment["TABNEST_WINDOW_INTERACTION_INTEGRATION"] == "1",
                           "Requires a macOS desktop session for native windows")
     }
 }

@@ -44,7 +44,7 @@ TabNest 是一个原生 macOS 菜单栏浏览器。每个网页拥有独立的�
 
 ## 核心能力
 
-- **菜单栏原生体验**：面板始终停靠在所属图标正下方，拖动缩放时保持居中对齐。
+- **菜单栏原生体验**：面板打开时停靠在所属图标正下方，展开期间保留所在屏幕和位置，不随鼠标或菜单栏跨屏迁移；缩放仍以打开位置对齐。
 - **自适应箭头**：跟随箭头下方的网页背景色；图片、渐变或无法取色时使用系统半透明材质。滚动与主题变化触发更新，连续事件按 80 毫秒节流，每 3 秒兜底检测；浮窗隐藏后停止监听和定时检测。
 - **展开或收拢**：每个 Tab 可以显示为独立 favicon，也可以收拢为单个 TabNest 图标。
 - **预设与 Tab 分离**：关闭 Tab 不会删除预设站点，随时可以从右键菜单重新打开。
@@ -63,6 +63,8 @@ TabNest 是一个原生 macOS 菜单栏浏览器。每个网页拥有独立的�
 界面使用系统原生样式：macOS 26 / 27 使用 Liquid Glass 提醒和主操作按钮，macOS 13–15 回退为系统材质及标准按钮。支持深色模式、减少透明度、增强对比度和减少动态效果；网页自身保持原样，不额外覆盖玻璃效果。较旧 SDK 构建自动使用兼容样式，最低系统要求仍为 macOS 13。
 
 浮窗内普通点击链接会在浮窗中跳转（包括新窗口链接）；按住 **Command** 点击链接会在系统默认浏览器打开。链接右键菜单中的 **在新 Tab 中打开链接** 会创建并显示独立 Tab，保留原页面，不自动增加站点预设。网页右键菜单中的 **在默认浏览器打开** 打开当前页面；在链接上右键时，还可选择 **在默认浏览器打开链接**。
+
+网页下载使用 WebKit 原生下载接口，支持附件链接、带登录态的下载及 Blob/data 导出。点击下载后选择保存位置，可查看进度或取消，完成后在 Finder 中显示文件；覆盖同名文件前会先完整下载。下载失败时可选择在默认浏览器中打开；浏览器可能需要重新登录，POST 请求和网页生成的文件需要回到来源页面重新下载。
 
 ## 网页通知
 
@@ -106,6 +108,8 @@ TabNest 是一个原生 macOS 菜单栏浏览器。每个网页拥有独立的�
 
 右键菜单还可以新建站点、维护预设、切换图标模式、静音、在默认浏览器打开以及设置登录启动。
 
+独立站点图标左键可展开或收起对应浮窗；切换到其他 Tab 时会收起旧浮窗，保留旧页面状态。在另一块屏幕点击同一图标时，将当前页面移到点击的屏幕，保留页面状态。同屏再次点击则收起。收拢模式下，已有浮窗时沿用这套规则，否则打开站点列表。开启“点击外部隐藏”后，只收起被点击屏幕上的浮窗，其他屏幕的浮窗保留。选择下载保存位置期间暂缓自动收起，保存或取消后恢复。
+
 ## 权限与隐私
 
 - 登录状态和站点配置保存在本机，不上传到 TabNest 服务；项目本身不包含远程后端。
@@ -141,6 +145,23 @@ TABNEST_NOTIFICATION_INTEGRATION=1 swift test
 
 这些测试覆盖通知授权与提醒、浮窗首次定位、动态箭头取色及界面兼容样式，使用独立临时配置和本地测试网页，短暂显示测试窗口，结束后清理，不修改实际站点配置。
 
+下载、保存框和多屏交互测试可按下面的方式运行。先在一个终端启动本机下载测试服务：
+
+```bash
+python3 scripts/test_download_server.py
+```
+
+再在另一个终端执行：
+
+```bash
+TABNEST_DOWNLOAD_TEST_URL=http://127.0.0.1:18765 \
+TABNEST_FILE_DIALOG_INTEGRATION=1 \
+TABNEST_WINDOW_INTERACTION_INTEGRATION=1 swift test
+```
+
+测试结束后可停止下载测试服务。多屏几何与跨屏迁移场景使用测试屏幕坐标，不要求连接第二块实际显示器。
+
+
 开发模式直接运行：
 
 ```bash
@@ -155,23 +176,27 @@ ditto "dist/TabNest.app" "/Applications/TabNest.app"
 open "/Applications/TabNest.app"
 ```
 
-本地构建使用 ad-hoc 签名，适合在自己的 Mac 上运行和调试，不适合作为已公证版本向其他用户分发。
+本机可先运行 `python3 scripts/setup_local_signing.py`，创建或复用固定的 `TabNest Local Development` 自签名证书。证书和私钥保存在当前用户的登录钥匙串中，仅设置用户级代码签名信任；仓库不保存私钥。证书指纹保存在 `~/Library/Application Support/TabNest/Signing/identity.sha1`，后续 `make_app.sh` 自动复用。配置存在但证书不可用时构建会失败，不会静默改回临时签名或重新生成证书。换电脑时需迁移证书及私钥。
+
+固定签名保留原 Bundle ID，不清理 Cookie、网站存储或现有钥匙串项目。首次切换签名后可能需要重新授权 WebCrypto 主密钥；系统对钥匙串项目还可能按构建指纹校验，因此不保证消除所有授权提示。
+
+未配置本机证书时使用 ad-hoc 签名；CI 和 `make_dmg.sh` 默认忽略本机证书。可通过 `TABNEST_SIGNING_IDENTITY` 显式指定签名身份（`-` 表示 ad-hoc）。本机自签名不等于 Apple Developer ID 或公证，不作为已公证版本向其他用户分发。
 
 构建通用架构 DMG：
 
 ```bash
-TABNEST_VERSION=1.0.7 ./scripts/make_dmg.sh release
+TABNEST_VERSION=1.0.8 ./scripts/make_dmg.sh release
 ```
 
 输出文件：
 
-- `dist/TabNest-1.0.7.dmg`
-- `dist/TabNest-1.0.7.dmg.sha256`
+- `dist/TabNest-1.0.8.dmg`
+- `dist/TabNest-1.0.8.dmg.sha256`
 
 两个文件位于同一目录时可验证下载完整性：
 
 ```bash
-shasum -a 256 -c TabNest-1.0.7.dmg.sha256
+shasum -a 256 -c TabNest-1.0.8.dmg.sha256
 ```
 
 ## Release 流水线
@@ -185,8 +210,8 @@ shasum -a 256 -c TabNest-1.0.7.dmg.sha256
 5. 创建 GitHub Release 并上传两个文件。
 
 ```bash
-git tag v1.0.7
-git push origin v1.0.7
+git tag v1.0.8
+git push origin v1.0.8
 ```
 
 也可以从 GitHub Actions 页面手动运行，并指定符合语义化版本格式的标签。

@@ -117,3 +117,11 @@
 "notification.permission.message" = "%@\n%@\n\nTab 保持打开时，通知会在菜单栏图标下方显示提醒，并显示未读红点。可随时在站点菜单中关闭。";
 "notification.unread" = "有未读通知";
 "notification.open" = "打开对应 Tab";
+
+"download.save" = "保存下载文件";
+
+"download.inProgress" = "正在下载";
+
+"download.failed" = "下载失败";
+
+"download.browserHint" = "可尝试在默认浏览器中下载，可能需要重新登录。网页生成的文件请在来源页面重新导出。";

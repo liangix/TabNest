@@ -9,6 +9,7 @@ final class StatusItemManager: NSObject {
     private var pinIDsByButton: [ObjectIdentifier: UUID] = [:]
     private var placeholderItem: NSStatusItem?
     private var collapsedItem: NSStatusItem?
+    private var collapsedMenuAnchor: StatusItemAnchor?
     private var cancellables = Set<AnyCancellable>()
     private var unreadPins: Set<UUID> = []
     private let notificationToast = NotificationToast()
@@ -75,6 +76,18 @@ final class StatusItemManager: NSObject {
 
     func statusItem(for pinID: UUID) -> NSStatusItem? {
         settingsRead.statusIconMode == .collapsed ? collapsedItem : items[pinID]
+    }
+
+    /// Status-bar mouse-down can be reported as a global click before the
+    /// button's mouse-up action. Exclude it so toggle cannot hide then reopen.
+    func containsStatusItem(at location: NSPoint) -> Bool {
+        let candidates = Array(items.values) + [collapsedItem, placeholderItem].compactMap { $0 }
+        return candidates.contains { item in
+            guard let button = item.button, let window = button.window,
+                  window.isVisible else { return false }
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            return frame.contains(location)
+        }
     }
 
     func attach(registry: WindowManager) {
@@ -220,11 +233,20 @@ final class StatusItemManager: NSObject {
             || (NSApp.currentEvent?.type == .leftMouseUp
                 && NSApp.currentEvent?.modifierFlags.contains(.option) == true)
 
+        let item = collapsedItem?.button === sender ? collapsedItem
+            : pinIDsByButton[ObjectIdentifier(sender)].flatMap { items[$0] }
+        let clickAnchor = item.flatMap { item in
+            NSApp.currentEvent?.type == .leftMouseUp
+                ? StatusItemAnchor.resolve(item, at: NSEvent.mouseLocation) : StatusItemAnchor.resolve(item)
+        }
+
         if collapsedItem?.button === sender {
             if isRightClick {
                 // 收拢态仍需能操作刚选中的单个 Tab（清缓存、静音、关闭等）。
                 popUpMenu(for: collapsedItem, menu: buildMenu(for: registry?.selectedPinID))
-            } else {
+            } else if registry?.toggleVisibleSelectedPanel(at: clickAnchor) != true {
+                collapsedMenuAnchor = clickAnchor
+                defer { collapsedMenuAnchor = nil }
                 popUpMenu(for: collapsedItem, menu: buildCollapsedTabsMenu())
             }
             return
@@ -240,7 +262,7 @@ final class StatusItemManager: NSObject {
             guard let item = items[pinID] else { return }
             popUpMenu(for: item)
         } else {
-            registry?.toggle(pinID: pinID)
+            registry?.toggle(pinID: pinID, at: clickAnchor)
         }
     }
 
@@ -510,7 +532,7 @@ final class StatusItemManager: NSObject {
 
     @objc private func menuSelectTab(_ sender: NSMenuItem) {
         guard let id = uuid(from: sender) else { return }
-        registry?.toggle(pinID: id)
+        registry?.toggle(pinID: id, at: collapsedMenuAnchor)
     }
     @objc private func menuReload(_ sender: NSMenuItem) {
         guard let id = uuid(from: sender) else { return }
